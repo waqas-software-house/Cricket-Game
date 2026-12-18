@@ -1,0 +1,1411 @@
+package com.example.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SportsCricket
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.DeliveryType
+import com.example.data.model.FieldPreset
+import com.example.data.model.MatchFormat
+import com.example.data.model.PitchZone
+import com.example.data.model.ShotType
+import com.example.engine.LiveMatchState
+import com.example.engine.MatchPhase
+import com.example.ui.components.BroadcastPill
+import com.example.ui.components.GlassCard
+import com.example.ui.render3d.Cricket3DViewport
+import com.example.ui.theme.BroadcastCyan
+import com.example.ui.theme.ChampionshipGold
+import com.example.ui.theme.CricketCrimson
+import com.example.ui.theme.StadiumMidnight
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TurfEmerald
+import com.example.viewmodel.ApexCricketViewModel
+import com.example.viewmodel.AppScreen
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GameplayScreen(viewModel: ApexCricketViewModel) {
+    val state = viewModel.matchState.collectAsStateWithLifecycle().value
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val weatherTick by viewModel.weatherTick.collectAsStateWithLifecycle()
+    val drsBanner by viewModel.drsVerdictBanner.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+
+    var showScorecard by remember { mutableStateOf(false) }
+    var isLandscapeLocked by remember { mutableStateOf(true) }
+    var liveFps by remember { mutableStateOf(settings.targetFps) }
+
+    DisposableEffect(activity, isLandscapeLocked) {
+        activity?.requestedOrientation = if (isLandscapeLocked) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    fun toggleOrientation() {
+        isLandscapeLocked = !isLandscapeLocked
+    }
+
+    BackHandler {
+        viewModel.saveCurrentMatch()
+        viewModel.navigateTo(AppScreen.DASHBOARD)
+    }
+
+    if (state == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Button(onClick = { viewModel.navigateTo(AppScreen.DASHBOARD) }) {
+                Text("Return to Dashboard")
+            }
+        }
+        return
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+
+        // Genuine Real-Time OpenGL ES 2.0 3D Stadium & Cricket Engine
+        Cricket3DViewport(
+            matchState = state,
+            quality = settings.graphicsQuality,
+            targetFps = settings.targetFps,
+            weatherTick = weatherTick,
+            onFpsMeasured = { liveFps = it },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Foreground Broadcast HUD
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = if (isLandscape) 14.dp else 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // TOP HUD: Compact Broadcast Scorebug + Action Icons + 1-Line Commentary Ticker
+            TopBroadcastHud(
+                state = state,
+                isLandscape = isLandscape,
+                liveFps = liveFps,
+                commentaryEnabled = settings.commentaryEnabled,
+                onToggleOrientation = { toggleOrientation() },
+                onSwitchCamera = { viewModel.cycleCameraAngle() },
+                onOpenScorecard = { showScorecard = true },
+                onSaveMatch = { viewModel.saveCurrentMatch() },
+                onExitMatch = {
+                    viewModel.saveCurrentMatch()
+                    viewModel.navigateTo(AppScreen.DASHBOARD)
+                }
+            )
+
+            // CENTER OUTCOME BANNER (4, 6, WICKET)
+            AnimatedVisibility(
+                visible = state.outcomeBanner != null && state.phase == MatchPhase.PRE_DELIVERY,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                BroadcastPill(
+                    text = state.outcomeBanner ?: "",
+                    color = if (state.outcomeBanner?.contains("OUT") == true) CricketCrimson else ChampionshipGold
+                )
+            }
+
+            // BOTTOM INTERACTIVE CONTROLS PER MATCH PHASE
+            when (state.phase) {
+                MatchPhase.TOSS -> TossOverlay(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
+                )
+                MatchPhase.PRE_DELIVERY,
+                MatchPhase.BOWLER_RUN_UP,
+                MatchPhase.BALL_IN_FLIGHT,
+                MatchPhase.TIMING_WINDOW,
+                MatchPhase.BALL_PLAYOUT -> {
+                    if (state.userBattingNow) {
+                        BattingControlsPanel(
+                            state = state,
+                            isLandscape = isLandscape,
+                            viewModel = viewModel
+                        )
+                    } else {
+                        BowlingControlsPanel(
+                            state = state,
+                            isLandscape = isLandscape,
+                            viewModel = viewModel
+                        )
+                    }
+                }
+                MatchPhase.DRS_APPEAL_PROMPT -> DrsPromptOverlay(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
+                )
+                MatchPhase.DRS_REVIEW -> DrsReviewOverlay(
+                    state = state,
+                    verdict = drsBanner ?: "",
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 580.dp).align(Alignment.CenterHorizontally)
+                )
+                MatchPhase.REPLAY_PLAYBACK -> ReplayControlsOverlay(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
+                )
+                MatchPhase.INNINGS_BREAK -> InningsBreakOverlay(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
+                )
+                MatchPhase.MATCH_OVER -> MatchOverOverlay(
+                    state = state,
+                    viewModel = viewModel,
+                    modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
+                )
+            }
+        }
+    }
+
+    if (showScorecard) {
+        ModalBottomSheet(
+            onDismissRequest = { showScorecard = false },
+            containerColor = StadiumMidnight
+        ) {
+            ScorecardSheetContent(
+                state = state,
+                onReplayHighlight = {
+                    showScorecard = false
+                    viewModel.startInstantReplay(0.5f)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopBroadcastHud(
+    state: LiveMatchState,
+    isLandscape: Boolean,
+    liveFps: Int,
+    commentaryEnabled: Boolean,
+    onToggleOrientation: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onOpenScorecard: () -> Unit,
+    onSaveMatch: () -> Unit,
+    onExitMatch: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (isLandscape) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                // Left: Compact Broadcast Scorebug
+                GlassCard(
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 460.dp)
+                ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onExitMatch,
+                        modifier = Modifier.testTag("exit_match_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Save and Exit",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${state.battingTeam.shortCode} ${state.currentRuns}/${state.currentWickets}",
+                                style = if (isLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                                color = TurfEmerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("scoreboard_text")
+                            )
+                            Text(
+                                text = "(${state.oversString}/${state.oversLimit})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                            if (state.isFreeHit) {
+                                BroadcastPill(text = "FREE HIT", color = ChampionshipGold)
+                            }
+                        }
+                        val targetStr = if (state.targetScore > 0) {
+                            "TGT ${state.targetScore} • RRR ${"%.1f".format(state.requiredRunRate)}"
+                        } else {
+                            "CRR ${"%.2f".format(state.currentRunRate)}"
+                        }
+                        val striker = state.striker
+                        val bowler = state.currentBowler
+                        Text(
+                            text = "${striker?.player?.name ?: "Batter"}* ${striker?.runs ?: 0}(${striker?.balls ?: 0}) | ${bowler?.player?.name ?: "Bowler"} ${bowler?.wickets ?: 0}-${bowler?.runsConceded ?: 0} • $targetStr • DRS ${state.userDrsRemaining}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (state.recentBalls.isNotEmpty() && !isLandscape) {
+                    Spacer(Modifier.height(4.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(state.recentBalls.takeLast(8)) { tag ->
+                            BallDotBadge(tag)
+                        }
+                    }
+                }
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                // Right: Compact Floating Broadcast Utility Icons (all >= 48dp touch targets)
+                GlassCard(
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onToggleOrientation,
+                            modifier = Modifier.testTag("orientation_toggle_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.ScreenRotation,
+                                contentDescription = "Toggle Landscape Fullscreen",
+                                tint = ChampionshipGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSwitchCamera,
+                            modifier = Modifier.testTag("camera_toggle_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.Cameraswitch,
+                                contentDescription = "Switch Camera Angle",
+                                tint = BroadcastCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenScorecard,
+                            modifier = Modifier.testTag("scorecard_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.FormatListNumbered,
+                                contentDescription = "Full Scorecard",
+                                tint = ChampionshipGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSaveMatch,
+                            modifier = Modifier.testTag("save_match_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.Save,
+                                contentDescription = "Save Match",
+                                tint = TurfEmerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Portrait stack so scorebug and 48dp utility icons never clip on narrow screens
+            GlassCard(
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onExitMatch,
+                        modifier = Modifier.testTag("exit_match_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Save and Exit",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${state.battingTeam.shortCode} ${state.currentRuns}/${state.currentWickets}",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TurfEmerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("scoreboard_text")
+                            )
+                            Text(
+                                text = "(${state.oversString}/${state.oversLimit})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                            if (state.isFreeHit) {
+                                BroadcastPill(text = "FREE HIT", color = ChampionshipGold)
+                            }
+                        }
+                        val targetStr = if (state.targetScore > 0) {
+                            "TGT ${state.targetScore} • RRR ${"%.1f".format(state.requiredRunRate)}"
+                        } else {
+                            "CRR ${"%.2f".format(state.currentRunRate)}"
+                        }
+                        val striker = state.striker
+                        Text(
+                            text = "${striker?.player?.name ?: "Batter"}* ${striker?.runs ?: 0}(${striker?.balls ?: 0}) • $targetStr • DRS ${state.userDrsRemaining}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.recentBalls.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(state.recentBalls.takeLast(6)) { tag ->
+                                BallDotBadge(tag)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onToggleOrientation,
+                            modifier = Modifier.testTag("orientation_toggle_button")
+                        ) {
+                            Icon(Icons.Filled.ScreenRotation, contentDescription = "Toggle Landscape Fullscreen", tint = ChampionshipGold, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = onSwitchCamera,
+                            modifier = Modifier.testTag("camera_toggle_button")
+                        ) {
+                            Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch Camera Angle", tint = BroadcastCyan, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = onOpenScorecard,
+                            modifier = Modifier.testTag("scorecard_button")
+                        ) {
+                            Icon(Icons.Filled.FormatListNumbered, contentDescription = "Full Scorecard", tint = ChampionshipGold, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = onSaveMatch,
+                            modifier = Modifier.testTag("save_match_button")
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = "Save Match", tint = TurfEmerald, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact 1-Line Live Broadcast Commentary & Recent Over Dots
+        if (commentaryEnabled) {
+            GlassCard(
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.commentary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isLandscape && state.recentBalls.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) {
+                            state.recentBalls.takeLast(6).forEach { BallDotBadge(it) }
+                        }
+                    }
+                    Text(
+                        text = "${state.cameraAngle.label} • ${liveFps} FPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BroadcastCyan,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BallDotBadge(tag: String) {
+    val col = when (tag) {
+        "W" -> CricketCrimson
+        "6" -> ChampionshipGold
+        "4" -> TurfEmerald
+        "Wd", "Nb" -> BroadcastCyan
+        else -> Color.White.copy(alpha = 0.25f)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(col.copy(alpha = 0.35f))
+            .border(1.dp, col, CircleShape)
+    ) {
+        Text(tag, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TossOverlay(
+    state: LiveMatchState,
+    viewModel: ApexCricketViewModel,
+    modifier: Modifier = Modifier
+) {
+    GlassCard(accentGlow = ChampionshipGold, modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "MATCH TOSS • ${state.venue.name}",
+            style = MaterialTheme.typography.titleLarge,
+            color = ChampionshipGold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(state.commentary, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 2)
+        Spacer(Modifier.height(10.dp))
+        if (!state.commentary.contains("won the toss")) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { viewModel.callToss(true) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("toss_heads_button")
+                ) { Text("CALL HEADS", maxLines = 1) }
+                Button(
+                    onClick = { viewModel.callToss(false) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("toss_tails_button")
+                ) { Text("CALL TAILS", maxLines = 1) }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = { viewModel.chooseTossOption(true) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("choose_bat_button")
+                ) { Text("BAT FIRST", maxLines = 1) }
+                OutlinedButton(
+                    onClick = { viewModel.chooseTossOption(false) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("choose_bowl_button")
+                ) { Text("BOWL FIRST", maxLines = 1) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BattingControlsPanel(
+    state: LiveMatchState,
+    isLandscape: Boolean,
+    viewModel: ApexCricketViewModel
+) {
+    val showShotPicker = state.phase != MatchPhase.BALL_PLAYOUT
+    if (isLandscape) {
+        // Landscape Split HUD: Open 3D pitch in middle, Shot Wheel bottom-left, Action/Timing bottom-right
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (showShotPicker) Arrangement.SpaceBetween else Arrangement.End,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            if (showShotPicker) {
+                GlassCard(
+                    accentGlow = TurfEmerald,
+                    contentPadding = PaddingValues(10.dp),
+                    modifier = Modifier.widthIn(max = 310.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ShotDirectionWheel(
+                            angleDeg = state.selectedShotAngleDeg,
+                            onAngleChanged = { viewModel.selectShotAngle(it) },
+                            modifier = Modifier.size(82.dp).testTag("shot_direction_wheel")
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(ShotType.entries) { shot ->
+                                FilterChip(
+                                    selected = state.selectedShotType == shot,
+                                    onClick = { viewModel.selectShotType(shot) },
+                                    label = { Text(shot.label, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = TurfEmerald,
+                                        selectedLabelColor = StadiumMidnight
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            GlassCard(
+                accentGlow = TurfEmerald,
+                contentPadding = PaddingValues(10.dp),
+                modifier = Modifier.widthIn(min = 240.dp, max = 320.dp)
+            ) {
+                BattingActionDeck(state = state, viewModel = viewModel)
+            }
+        }
+    } else {
+        GlassCard(accentGlow = TurfEmerald, contentPadding = PaddingValues(10.dp), modifier = Modifier.fillMaxWidth()) {
+            if (showShotPicker) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ShotType.entries) { shot ->
+                        FilterChip(
+                            selected = state.selectedShotType == shot,
+                            onClick = { viewModel.selectShotType(shot) },
+                            label = { Text(shot.label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TurfEmerald,
+                                selectedLabelColor = StadiumMidnight
+                            )
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ShotDirectionWheel(
+                        angleDeg = state.selectedShotAngleDeg,
+                        onAngleChanged = { viewModel.selectShotAngle(it) },
+                        modifier = Modifier.size(82.dp).testTag("shot_direction_wheel")
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        BattingActionDeck(state = state, viewModel = viewModel)
+                    }
+                }
+            } else {
+                BattingActionDeck(state = state, viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BattingActionDeck(state: LiveMatchState, viewModel: ApexCricketViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when {
+            state.phase == MatchPhase.PRE_DELIVERY -> {
+                Button(
+                    onClick = { viewModel.startDelivery() },
+                    colors = ButtonDefaults.buttonColors(containerColor = TurfEmerald, contentColor = StadiumMidnight),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("face_delivery_button")
+                ) {
+                    Icon(Icons.Filled.SportsCricket, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("PLAY BALL", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (state.activeSimulation != null) {
+                        OutlinedButton(
+                            onClick = { viewModel.startInstantReplay(0.5f) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("instant_replay_button")
+                        ) {
+                            Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Replay", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.simulateOvers(1) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("sim_over_button")
+                    ) {
+                        Icon(Icons.Filled.FastForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sim Ov", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (state.format == MatchFormat.TEST) {
+                        OutlinedButton(
+                            onClick = { viewModel.declareTestInnings() },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) { Text("Declare", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            }
+            state.phase == MatchPhase.BALL_PLAYOUT -> {
+                if (state.canCallRunNow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (state.isRunningActive) {
+                                "RUNNING (${state.completedRunsThisBall} banked)"
+                            } else {
+                                "COMPLETED: ${state.completedRunsThisBall} • THROW INCOMING"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.isRunningActive) TurfEmerald else ChampionshipGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { viewModel.callRunBetweenWickets() },
+                            colors = ButtonDefaults.buttonColors(containerColor = TurfEmerald, contentColor = StadiumMidnight),
+                            modifier = Modifier.weight(1f).height(50.dp).testTag("call_run_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.DirectionsRun, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (state.isRunningActive) "+1 MORE" else "RUN!", maxLines = 1)
+                        }
+                        if (state.isRunningActive) {
+                            OutlinedButton(
+                                onClick = { viewModel.cancelRunBetweenWickets() },
+                                modifier = Modifier.weight(1f).height(50.dp).testTag("hold_run_button")
+                            ) {
+                                Icon(Icons.Filled.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("HOLD", maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (state.isRunOutOnLivePlay) "DIRECT HIT! RUN OUT!" else "BALL IN PLAY...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (state.isRunOutOnLivePlay) CricketCrimson else ChampionshipGold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            state.phase == MatchPhase.BOWLER_RUN_UP -> {
+                ShotTimingMeterBar(
+                    progress = 0f,
+                    inSweetSpot = false,
+                    modifier = Modifier.fillMaxWidth().height(16.dp)
+                )
+                Button(
+                    onClick = {},
+                    enabled = false,
+                    colors = ButtonDefaults.buttonColors(
+                        disabledContainerColor = StadiumMidnight.copy(alpha = 0.72f),
+                        disabledContentColor = TextSecondary
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(54.dp).testTag("swing_wait_button")
+                ) {
+                    Text(
+                        text = "WATCH BOWLER...",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+            else -> {
+                val inSweetSpot = state.timingProgress in 0.66f..0.94f
+                val isLate = state.timingProgress > 0.94f
+                ShotTimingMeterBar(
+                    progress = state.timingProgress,
+                    inSweetSpot = inSweetSpot,
+                    modifier = Modifier.fillMaxWidth().height(16.dp)
+                )
+                Button(
+                    onClick = { viewModel.onUserSwingPressed() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = when {
+                            inSweetSpot -> TurfEmerald
+                            isLate -> CricketCrimson
+                            else -> ChampionshipGold
+                        },
+                        contentColor = StadiumMidnight
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(54.dp).testTag("swing_bat_button")
+                ) {
+                    Text(
+                        text = when {
+                            inSweetSpot -> "PERFECT! SWING!"
+                            isLate -> "LATE! SWING!"
+                            else -> "SWING NOW!"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShotTimingMeterBar(
+    progress: Float,
+    inSweetSpot: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.clip(RoundedCornerShape(50))) {
+        drawRect(color = Color.White.copy(alpha = 0.16f), size = size)
+        // Highlighted Sweet-Spot band (66% - 94%) + Peak 80% tick + Late crimson tail (94% - 100%)
+        val sweetStart = size.width * 0.66f
+        val sweetWidth = size.width * 0.28f
+        drawRect(
+            color = TurfEmerald.copy(alpha = 0.44f),
+            topLeft = Offset(sweetStart, 0f),
+            size = Size(sweetWidth, size.height)
+        )
+        drawRect(
+            color = CricketCrimson.copy(alpha = 0.36f),
+            topLeft = Offset(size.width * 0.94f, 0f),
+            size = Size(size.width * 0.06f, size.height)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.7f),
+            start = Offset(size.width * 0.80f, 0f),
+            end = Offset(size.width * 0.80f, size.height),
+            strokeWidth = 2.5f
+        )
+        // Live timing needle
+        val markerX = (progress.coerceIn(0f, 1f) * size.width).coerceIn(4f, size.width - 4f)
+        drawRect(
+            color = when {
+                inSweetSpot -> TurfEmerald
+                progress > 0.94f -> CricketCrimson
+                else -> ChampionshipGold
+            },
+            topLeft = Offset(0f, size.height * 0.25f),
+            size = Size(markerX, size.height * 0.5f)
+        )
+        drawCircle(
+            color = Color.White,
+            radius = size.height * 0.48f,
+            center = Offset(markerX, size.height * 0.5f)
+        )
+    }
+}
+
+@Composable
+private fun ShotDirectionWheel(
+    angleDeg: Float,
+    onAngleChanged: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val deg = (atan2(offset.x - cx, cy - offset.y) * 180.0 / PI).toFloat()
+                    onAngleChanged(deg)
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val deg = (atan2(change.position.x - cx, cy - change.position.y) * 180.0 / PI).toFloat()
+                    onAngleChanged(deg)
+                }
+            }
+    ) {
+        val r = size.minDimension * 0.45f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(Color(0x3300E676), radius = r, center = center)
+        drawCircle(TurfEmerald, radius = r, center = center, style = Stroke(2.5f))
+        // Subtle pitch strip & 30-yard reference crosshair
+        drawCircle(Color.White.copy(alpha = 0.25f), radius = r * 0.48f, center = center, style = Stroke(1.5f))
+        drawLine(Color(0x88E2CE9A), Offset(center.x, center.y - r * 0.35f), Offset(center.x, center.y + r * 0.35f), strokeWidth = 5f)
+        drawLine(Color.White.copy(alpha = 0.25f), Offset(center.x - r, center.y), Offset(center.x + r, center.y), strokeWidth = 1.5f)
+        val rad = (angleDeg * PI / 180.0).toFloat()
+        val tip = Offset(center.x + r * sin(rad), center.y - r * cos(rad))
+        drawLine(ChampionshipGold, center, tip, strokeWidth = 4f)
+        drawCircle(ChampionshipGold, radius = 6f, center = tip)
+    }
+}
+
+@Composable
+private fun BowlingControlsPanel(
+    state: LiveMatchState,
+    isLandscape: Boolean,
+    viewModel: ApexCricketViewModel
+) {
+    if (state.phase != MatchPhase.PRE_DELIVERY) {
+        // Collapse bowling setup pad into a sleek corner telemetry pill so the 3D action stays clear
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
+            GlassCard(
+                accentGlow = BroadcastCyan,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.widthIn(max = 320.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${state.selectedDeliveryType.label} • ${state.selectedPitchZone.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    BroadcastPill(text = "IN PLAY", color = BroadcastCyan)
+                }
+            }
+        }
+        return
+    }
+
+    if (isLandscape) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            GlassCard(
+                accentGlow = BroadcastCyan,
+                contentPadding = PaddingValues(10.dp),
+                modifier = Modifier.widthIn(max = 350.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PitchAimPad(
+                        pitchX = state.selectedPitchX,
+                        zone = state.selectedPitchZone,
+                        onSelect = { x, z -> viewModel.selectPitchTarget(x, z) },
+                        modifier = Modifier.size(width = 76.dp, height = 94.dp).testTag("pitch_aim_pad")
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(DeliveryType.entries) { del ->
+                                FilterChip(
+                                    selected = state.selectedDeliveryType == del,
+                                    onClick = { viewModel.selectDeliveryType(del) },
+                                    label = { Text(del.label, maxLines = 1) }
+                                )
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(FieldPreset.entries) { preset ->
+                                FilterChip(
+                                    selected = state.fieldPreset == preset,
+                                    onClick = { viewModel.selectFieldPreset(preset) },
+                                    label = { Text(preset.label, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            GlassCard(
+                accentGlow = BroadcastCyan,
+                contentPadding = PaddingValues(10.dp),
+                modifier = Modifier.widthIn(min = 240.dp, max = 300.dp)
+            ) {
+                BowlingMeterAndButton(state = state, viewModel = viewModel)
+            }
+        }
+    } else {
+        GlassCard(accentGlow = BroadcastCyan, contentPadding = PaddingValues(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PitchAimPad(
+                    pitchX = state.selectedPitchX,
+                    zone = state.selectedPitchZone,
+                    onSelect = { x, z -> viewModel.selectPitchTarget(x, z) },
+                    modifier = Modifier.size(width = 74.dp, height = 96.dp).testTag("pitch_aim_pad")
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(DeliveryType.entries) { del ->
+                            FilterChip(
+                                selected = state.selectedDeliveryType == del,
+                                onClick = { viewModel.selectDeliveryType(del) },
+                                label = { Text(del.label, maxLines = 1) }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(FieldPreset.entries) { preset ->
+                            FilterChip(
+                                selected = state.fieldPreset == preset,
+                                onClick = { viewModel.selectFieldPreset(preset) },
+                                label = { Text(preset.label, maxLines = 1) }
+                            )
+                        }
+                    }
+                    BowlingMeterAndButton(state = state, viewModel = viewModel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PitchAimPad(
+    pitchX: Float,
+    zone: PitchZone,
+    onSelect: (Float, PitchZone) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    fun mapPointToTarget(x: Float, y: Float, w: Float, h: Float) {
+        val normX = ((x / w).coerceIn(0f, 1f) - 0.5f) * 0.90f
+        val normY = (y / h).coerceIn(0f, 1f)
+        val pickedZone = when {
+            normY < 0.25f -> PitchZone.SHORT
+            normY < 0.55f -> PitchZone.GOOD_LENGTH
+            normY < 0.80f -> PitchZone.FULL
+            else -> PitchZone.YORKER
+        }
+        onSelect(normX, pickedZone)
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    mapPointToTarget(offset.x, offset.y, size.width.toFloat(), size.height.toFloat())
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    mapPointToTarget(change.position.x, change.position.y, size.width.toFloat(), size.height.toFloat())
+                }
+            }
+    ) {
+        drawRoundRect(
+            color = Color(0xFF473726),
+            cornerRadius = CornerRadius(12f, 12f),
+            size = size
+        )
+        drawRoundRect(
+            color = BroadcastCyan.copy(alpha = 0.7f),
+            cornerRadius = CornerRadius(12f, 12f),
+            style = Stroke(2f),
+            size = size
+        )
+        // Crease & Stump guide lines
+        drawLine(Color.White.copy(alpha = 0.7f), Offset(6f, size.height * 0.88f), Offset(size.width - 6f, size.height * 0.88f), 2f)
+        // Target marker
+        val cx = ((pitchX / 0.90f) + 0.5f).coerceIn(0.1f, 0.9f) * size.width
+        val cy = when (zone) {
+            PitchZone.SHORT -> size.height * 0.16f
+            PitchZone.GOOD_LENGTH -> size.height * 0.40f
+            PitchZone.FULL -> size.height * 0.66f
+            PitchZone.YORKER -> size.height * 0.86f
+        }
+        drawCircle(TurfEmerald.copy(alpha = 0.4f), radius = 14f, center = Offset(cx, cy))
+        drawCircle(ChampionshipGold, radius = 6f, center = Offset(cx, cy))
+    }
+}
+
+@Composable
+private fun BowlingMeterAndButton(state: LiveMatchState, viewModel: ApexCricketViewModel) {
+    val inRedNoBallZone = state.speedMeterProgress >= 0.90f
+    val meterColor = when {
+        inRedNoBallZone -> CricketCrimson
+        state.speedMeterProgress >= 0.72f -> TurfEmerald
+        else -> ChampionshipGold
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (inRedNoBallZone) "PACE (OVERSTEP!)" else "PACE (${state.selectedPitchZone.label})",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (inRedNoBallZone) CricketCrimson else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { state.speedMeterProgress },
+                color = meterColor,
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50))
+            )
+        }
+        Button(
+            onClick = { viewModel.startDelivery() },
+            enabled = state.phase == MatchPhase.PRE_DELIVERY,
+            colors = ButtonDefaults.buttonColors(containerColor = BroadcastCyan, contentColor = StadiumMidnight),
+            modifier = Modifier.height(48.dp).testTag("bowl_delivery_button")
+        ) {
+            Text(
+                text = if (state.phase == MatchPhase.PRE_DELIVERY) "BOWL!" else "IN PLAY",
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrsPromptOverlay(state: LiveMatchState, viewModel: ApexCricketViewModel, modifier: Modifier = Modifier) {
+    GlassCard(accentGlow = ChampionshipGold, modifier = modifier.fillMaxWidth()) {
+        Text("UMPIRE DECISION REVIEW (DRS)", style = MaterialTheme.typography.titleLarge, color = ChampionshipGold, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "On-field call: ${if (state.activeSimulation?.onFieldOutDecision == true) "OUT" else "NOT OUT"} • Reviews left: ${state.userDrsRemaining}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { viewModel.triggerDrsReview() },
+                colors = ButtonDefaults.buttonColors(containerColor = ChampionshipGold, contentColor = StadiumMidnight),
+                modifier = Modifier.weight(1f).height(48.dp).testTag("trigger_drs_button")
+            ) {
+                Icon(Icons.Filled.Visibility, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("TAKE DRS", maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.acceptOnFieldDecision() },
+                modifier = Modifier.weight(1f).height(48.dp).testTag("accept_decision_button")
+            ) {
+                Text("ACCEPT CALL", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrsReviewOverlay(
+    state: LiveMatchState,
+    verdict: String,
+    viewModel: ApexCricketViewModel,
+    modifier: Modifier = Modifier
+) {
+    val drs = state.activeSimulation?.drsData
+    GlassCard(accentGlow = BroadcastCyan, modifier = modifier.fillMaxWidth()) {
+        Text("HAWK-EYE & ULTRA-EDGE", style = MaterialTheme.typography.titleLarge, color = BroadcastCyan, maxLines = 1)
+        Spacer(Modifier.height(6.dp))
+        if (drs != null) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DrsBox("PITCHING", drs.pitchingZone, Modifier.weight(1f))
+                DrsBox("IMPACT", drs.impactZone, Modifier.weight(1f))
+                DrsBox("WICKETS", drs.wicketsVerdict, Modifier.weight(1f), highlight = drs.isOut)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("ULTRA-EDGE AUDIO", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            LinearProgressIndicator(
+                progress = { drs.ultraEdgeSpike },
+                color = if (drs.ultraEdgeSpike > 0.5f) CricketCrimson else TurfEmerald,
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(verdict, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { viewModel.completeDrsReview() },
+            colors = ButtonDefaults.buttonColors(containerColor = TurfEmerald, contentColor = StadiumMidnight),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("complete_drs_button")
+        ) {
+            Text("CONTINUE MATCH", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun DrsBox(title: String, value: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+    val col = if (highlight) CricketCrimson else TurfEmerald
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(col.copy(alpha = 0.16f))
+            .border(1.dp, col, RoundedCornerShape(10.dp))
+            .padding(6.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = col, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun ReplayControlsOverlay(state: LiveMatchState, viewModel: ApexCricketViewModel, modifier: Modifier = Modifier) {
+    GlassCard(accentGlow = ChampionshipGold, modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("INSTANT REPLAY (${state.replaySpeedMultiplier}x)", style = MaterialTheme.typography.titleMedium, color = ChampionshipGold, maxLines = 1)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0.25f, 0.5f, 1.0f).forEach { spd ->
+                    FilterChip(
+                        selected = state.replaySpeedMultiplier == spd,
+                        onClick = { viewModel.setReplaySpeed(spd) },
+                        label = { Text("${spd}x", maxLines = 1) }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Button(
+            onClick = { viewModel.exitReplay() },
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("exit_replay_button")
+        ) {
+            Text("RETURN TO LIVE PLAY", maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun InningsBreakOverlay(state: LiveMatchState, viewModel: ApexCricketViewModel, modifier: Modifier = Modifier) {
+    GlassCard(accentGlow = TurfEmerald, modifier = modifier.fillMaxWidth()) {
+        Text("INNINGS BREAK", style = MaterialTheme.typography.headlineMedium, color = TurfEmerald, maxLines = 1)
+        Spacer(Modifier.height(6.dp))
+        Text(state.commentary, style = MaterialTheme.typography.bodyLarge, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = { viewModel.proceedToNextInnings() },
+            colors = ButtonDefaults.buttonColors(containerColor = TurfEmerald, contentColor = StadiumMidnight),
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("next_innings_button")
+        ) {
+            Text("START INNINGS ${state.inningsNumber + 1}", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun MatchOverOverlay(state: LiveMatchState, viewModel: ApexCricketViewModel, modifier: Modifier = Modifier) {
+    GlassCard(accentGlow = ChampionshipGold, modifier = modifier.fillMaxWidth()) {
+        Text("MATCH COMPLETE", style = MaterialTheme.typography.labelLarge, color = ChampionshipGold, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(state.resultHeadline, style = MaterialTheme.typography.headlineMedium, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Your Runs: ${state.userMatchRuns} • Wickets: ${state.userMatchWickets} • Boundaries: ${state.userFours}x4, ${state.userSixes}x6",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            maxLines = 2
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { viewModel.startQuickMatch() },
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) { Text("REMATCH", maxLines = 1) }
+            OutlinedButton(
+                onClick = { viewModel.navigateTo(AppScreen.DASHBOARD) },
+                modifier = Modifier.weight(1f).height(48.dp).testTag("finish_to_dashboard_button")
+            ) { Text("DASHBOARD", maxLines = 1) }
+        }
+    }
+}
+
+@Composable
+private fun ScorecardSheetContent(
+    state: LiveMatchState,
+    onReplayHighlight: (com.example.engine.HighlightClip) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Text("${state.battingTeam.name} BATTING", style = MaterialTheme.typography.headlineMedium, color = TurfEmerald)
+            Text(
+                text = "Extras: ${state.totalExtras} (Wd ${state.extrasWides}, Nb ${state.extrasNoBalls}, B ${state.extrasByes}, LB ${state.extrasLegByes})",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+        }
+        items(state.battingCard.filter { it.balls > 0 || it.isOut }) { b ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(b.player.name, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(b.dismissalText, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("${b.runs} (${b.balls}) • SR ${"%.0f".format(b.strikeRate)}", style = MaterialTheme.typography.labelMedium, color = Color.White)
+            }
+        }
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("${state.bowlingTeam.name} BOWLING (O-M-R-W)", style = MaterialTheme.typography.headlineMedium, color = BroadcastCyan)
+        }
+        items(state.bowlingCard.filter { it.legalBalls > 0 }) { bw ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(bw.player.name, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${bw.oversFormatted}-${bw.maidens}-${bw.runsConceded}-${bw.wickets} (Ec ${"%.1f".format(bw.economy)})", style = MaterialTheme.typography.labelMedium, color = Color.White)
+            }
+        }
+        if (state.highlights.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text("MATCH HIGHLIGHTS", style = MaterialTheme.typography.headlineMedium, color = ChampionshipGold)
+            }
+            items(state.highlights) { clip ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable { onReplayHighlight(clip) }
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${clip.overBall} • ${clip.title}", style = MaterialTheme.typography.titleMedium, color = ChampionshipGold, maxLines = 1)
+                        Text(clip.commentary, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Filled.Replay, contentDescription = "Watch Replay", tint = TurfEmerald)
+                }
+            }
+        }
+    }
+}

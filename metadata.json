@@ -1,0 +1,6 @@
+{
+  "name": "Apex Cricket",
+  "description": "Ultra-realistic 3D cricket game with T20, ODI, Test, World Cup tournaments, DRS, dynamic weather, live commentary, cloud saves, and online multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

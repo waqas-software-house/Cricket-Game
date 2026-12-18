@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "CareerProfile": {
+      "title": "CareerProfile",
+      "description": "Player career progression, skills, and lifetime cricket statistics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the player." },
+        "displayName": { "type": "string", "description": "In-game player display name." },
+        "matchesPlayed": { "type": "integer" },
+        "matchesWon": { "type": "integer" },
+        "totalRuns": { "type": "integer" },
+        "totalWickets": { "type": "integer" },
+        "highScore": { "type": "integer" },
+        "sixesHit": { "type": "integer" },
+        "foursHit": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "level": { "type": "integer" },
+        "skillBatting": { "type": "integer" },
+        "skillBowling": { "type": "integer" },
+        "skillFielding": { "type": "integer" },
+        "trophiesWon": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "displayName", "matchesPlayed", "matchesWon", "totalRuns",
+        "totalWickets", "highScore", "sixesHit", "foursHit", "xp", "level",
+        "skillBatting", "skillBowling", "skillFielding", "trophiesWon",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CustomTeam": {
+      "title": "CustomTeam",
+      "description": "User-customized cricket squad synced to cloud.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "shortCode": { "type": "string" },
+        "primaryColorHex": { "type": "integer" },
+        "secondaryColorHex": { "type": "integer" },
+        "battingRating": { "type": "integer" },
+        "bowlingRating": { "type": "integer" },
+        "fieldingRating": { "type": "integer" },
+        "players": { "type": "array", "description": "Bounded squad roster list (max 15)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "name", "shortCode", "primaryColorHex", "secondaryColorHex",
+        "battingRating", "bowlingRating", "fieldingRating", "players",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "SavedMatch": {
+      "title": "SavedMatch",
+      "description": "Cloud-saved match progress or completed scorecard.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "format": { "type": "string", "enum": ["T20", "ODI", "TEST", "QUICK"] },
+        "homeTeamName": { "type": "string" },
+        "awayTeamName": { "type": "string" },
+        "innings": { "type": "integer" },
+        "runs": { "type": "integer" },
+        "wickets": { "type": "integer" },
+        "ballsBowled": { "type": "integer" },
+        "targetScore": { "type": "integer" },
+        "difficulty": { "type": "string", "enum": ["ROOKIE", "PRO", "VETERAN", "LEGEND"] },
+        "weather": { "type": "string", "enum": ["CLEAR_DAY", "OVERCAST", "NIGHT_LIGHTS", "DRIZZLE"] },
+        "stadiumName": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "resultSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "title", "format", "homeTeamName", "awayTeamName",
+        "innings", "runs", "wickets", "ballsBowled", "targetScore",
+        "difficulty", "weather", "stadiumName", "completed", "resultSummary",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "TournamentRecord": {
+      "title": "TournamentRecord",
+      "description": "World Cup and tournament progression record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "mode": { "type": "string", "enum": ["WORLD_CUP", "CHAMPIONS_TROPHY", "PREMIER_LEAGUE", "TEST_SERIES"] },
+        "userTeamName": { "type": "string" },
+        "stage": { "type": "string", "enum": ["GROUP", "QUARTER_FINAL", "SEMI_FINAL", "FINAL", "CHAMPION", "ELIMINATED"] },
+        "matchesPlayed": { "type": "integer" },
+        "matchesWon": { "type": "integer" },
+        "points": { "type": "integer" },
+        "netRunRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "name", "mode", "userTeamName", "stage",
+        "matchesPlayed", "matchesWon", "points", "netRunRate",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Real-time head-to-head online cricket match room.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostTeam": { "type": "string" },
+        "guestId": { "type": "string" },
+        "guestName": { "type": "string" },
+        "guestTeam": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "format": { "type": "string", "enum": ["T20", "QUICK_5", "SUPER_OVER"] },
+        "oversLimit": { "type": "integer" },
+        "status": { "type": "string", "enum": ["WAITING", "ACTIVE", "COMPLETED", "CANCELLED"] },
+        "battingUid": { "type": "string" },
+        "turnUid": { "type": "string" },
+        "innings": { "type": "integer" },
+        "runs": { "type": "integer" },
+        "wickets": { "type": "integer" },
+        "ballsBowled": { "type": "integer" },
+        "firstInningsScore": { "type": "integer" },
+        "targetScore": { "type": "integer" },
+        "lastDeliverySummary": { "type": "string" },
+        "winnerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostId", "hostName", "hostTeam", "memberUids", "format",
+        "oversLimit", "status", "battingUid", "turnUid", "innings",
+        "runs", "wickets", "ballsBowled", "firstInningsScore",
+        "targetScore", "lastDeliverySummary", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/career/{docId}": {
+      "schema": "CareerProfile",
+      "description": "User's career profile and progression stats."
+    },
+    "/users/{userId}/custom_teams/{teamId}": {
+      "schema": "CustomTeam",
+      "description": "User's custom cricket squads."
+    },
+    "/users/{userId}/saved_matches/{matchId}": {
+      "schema": "SavedMatch",
+      "description": "User's saved matches and scorecards."
+    },
+    "/users/{userId}/tournaments/{tournamentId}": {
+      "schema": "TournamentRecord",
+      "description": "User's World Cup and league tournament runs."
+    },
+    "/multiplayer_matches/{roomId}": {
+      "schema": "MultiplayerRoom",
+      "description": "Online head-to-head multiplayer cricket rooms."
+    }
+  }
+}
