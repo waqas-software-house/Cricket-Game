@@ -13,12 +13,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -40,29 +44,90 @@ import com.example.ui.screens.TournamentScreen
 import com.example.ui.theme.ApexCricketTheme
 import com.example.viewmodel.ApexCricketViewModel
 import com.example.viewmodel.AppScreen
+import android.content.res.Configuration
+import android.os.Build
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    @Volatile
+    private var isImmersiveGameplayActive: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {
-            ApexCricketTheme {
-                ApexCricketRoot()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        setContent {
+            ApexCricketTheme {
+                ApexCricketRoot(
+                    onImmersiveGameplayChanged = { active ->
+                        isImmersiveGameplayActive = active
+                        if (active) {
+                            applyImmersiveSystemBars()
+                        } else {
+                            showSystemBars()
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isImmersiveGameplayActive) {
+            applyImmersiveSystemBars()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isImmersiveGameplayActive) {
+            window.decorView.post { applyImmersiveSystemBars() }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isImmersiveGameplayActive) {
+            applyImmersiveSystemBars()
+            window.decorView.post { applyImmersiveSystemBars() }
+        }
+    }
+
+    private fun applyImmersiveSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun showSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.show(WindowInsetsCompat.Type.systemBars())
     }
 }
 
 @Composable
-fun ApexCricketRoot() {
+fun ApexCricketRoot(onImmersiveGameplayChanged: (Boolean) -> Unit = {}) {
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
     if (user == null) {
+        LaunchedEffect(Unit) { onImmersiveGameplayChanged(false) }
         AuthScreen(onAuthSuccess = {})
     } else {
         key(user.uid) {
@@ -82,22 +147,47 @@ fun ApexCricketRoot() {
                             multiplayerRepo = MultiplayerRepository(firestore),
                             localDb = ApexCricketDatabase.getInstance(app),
                             prefsRepo = GamePreferencesRepository(app),
-                            audioEngine = CricketAudioEngine(),
+                            audioEngine = CricketAudioEngine(app.applicationContext),
                             vibrator = vibrator
                         )
                     }
                 }
             )
-            AuthenticatedAppContent(vm)
+            AuthenticatedAppContent(vm, onImmersiveGameplayChanged)
         }
     }
 }
 
 @Composable
-private fun AuthenticatedAppContent(viewModel: ApexCricketViewModel) {
+private fun AuthenticatedAppContent(
+    viewModel: ApexCricketViewModel,
+    onImmersiveGameplayChanged: (Boolean) -> Unit
+) {
     val screen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(screen) {
+        onImmersiveGameplayChanged(screen == AppScreen.GAMEPLAY)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onImmersiveGameplayChanged(false) }
+    }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> viewModel.onAppLifecyclePaused(true)
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppLifecyclePaused(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(statusMsg) {
         val msg = statusMsg ?: return@LaunchedEffect

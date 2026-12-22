@@ -92,6 +92,7 @@ enum class DeliveryType(
     YORKER_SPEAR("Fast Yorker", 149f, 0.25f, 0.0f, false),
     BOUNCER_SHORT("Sharp Bouncer", 146f, -0.2f, 0.1f, false),
     OFF_CUTTER("Off Cutter", 129f, 0.3f, 0.65f, false),
+    SLOWER_BALL("Slower Ball", 112f, 0.18f, 0.35f, false),
     OFF_SPIN("Off Break", 88f, 0.1f, 1.15f, true),
     LEG_SPIN("Leg Break", 85f, -0.1f, -1.25f, true),
     GOOGLY("Googly", 89f, 0.0f, 1.05f, true)
@@ -103,10 +104,12 @@ enum class ShotType(
     val loftAngleDeg: Float,
     val riskFactor: Float
 ) {
+    LEAVE("Leave", 0.0f, 0f, 0.0f),
     DEFEND("Defend", 0.35f, 4f, 0.05f),
     GROUND_DRIVE("Drive", 0.85f, 9f, 0.22f),
+    CUT("Cut", 0.98f, 12f, 0.28f),
     LOFTED_HIT("Loft", 1.18f, 31f, 0.48f),
-    PULL_HOOK("Pull / Cut", 1.06f, 22f, 0.36f),
+    PULL_HOOK("Pull", 1.06f, 22f, 0.36f),
     SWEEP_SLOG("Sweep", 0.96f, 24f, 0.38f)
 }
 

@@ -111,13 +111,17 @@ data class LiveMatchState(
     val selectedPitchX: Float = 0.08f,
     val selectedPitchZone: PitchZone = PitchZone.GOOD_LENGTH,
     val fieldPreset: FieldPreset = FieldPreset.BALANCED,
-    val cameraAngle: CameraAngle = CameraAngle.BROADCAST,
+    val customFielders: List<FielderState>? = null,
+    val cameraAngle: CameraAngle = CameraAngle.ACTION_STRIKER,
     val activePreImpact: PreImpactTrajectory? = null,
     val activeSimulation: SimulatedDelivery? = null,
     val animTimeSec: Float = 0f,
     val timingProgress: Float = 0f,
     val speedMeterProgress: Float = 0.85f,
     val replaySpeedMultiplier: Float = 0.5f,
+    val replayCameraIndex: Int = 0,
+    val isAutoReplay: Boolean = false,
+    val replayReturnPhase: MatchPhase? = null,
     val isRunningActive: Boolean = false,
     val wantAnotherRun: Boolean = false,
     val completedRunsThisBall: Int = 0,
@@ -144,6 +148,19 @@ data class LiveMatchState(
     val nonStriker: BatterMatchStat? get() = battingCard.getOrNull(nonStrikerIndex)
     val currentBowler: BowlerMatchStat? get() = bowlingCard.getOrNull(currentBowlerIndex)
     val totalExtras: Int get() = extrasWides + extrasNoBalls + extrasByes + extrasLegByes
+    val playerOfTheMatchSummary: String get() {
+        val bestBat = battingCard.maxByOrNull { it.runs + it.fours * 2 + it.sixes * 4 }
+        val bestBowl = bowlingCard.maxByOrNull { it.wickets * 24 - it.runsConceded / 4 }
+        val batScore = (bestBat?.runs ?: 0) + (bestBat?.fours ?: 0) * 2 + (bestBat?.sixes ?: 0) * 4
+        val bowlScore = (bestBowl?.wickets ?: 0) * 24
+        return if (bowlScore > batScore && bestBowl != null && bestBowl.wickets > 0) {
+            "${bestBowl.player.name} (${bestBowl.wickets}/${bestBowl.runsConceded})"
+        } else if (bestBat != null) {
+            "${bestBat.player.name} (${bestBat.runs} off ${bestBat.balls})"
+        } else {
+            "Team Effort"
+        }
+    }
     val canCallRunNow: Boolean get() {
         val sim = activeSimulation ?: return false
         return phase == MatchPhase.BALL_PLAYOUT &&
@@ -272,14 +289,15 @@ object CricketMatchEngine {
             if (bowlerStat.player.role == PlayerRole.SPIN) {
                 listOf(DeliveryType.OFF_SPIN, DeliveryType.LEG_SPIN, DeliveryType.GOOGLY).random(rng)
             } else if (isDeathOvers) {
-                listOf(DeliveryType.YORKER_SPEAR, DeliveryType.OFF_CUTTER, DeliveryType.FAST_INSWING).random(rng)
+                listOf(DeliveryType.YORKER_SPEAR, DeliveryType.OFF_CUTTER, DeliveryType.SLOWER_BALL, DeliveryType.FAST_INSWING).random(rng)
             } else {
                 listOf(
                     DeliveryType.FAST_OUTSWING,
                     DeliveryType.FAST_INSWING,
                     DeliveryType.YORKER_SPEAR,
                     DeliveryType.BOUNCER_SHORT,
-                    DeliveryType.OFF_CUTTER
+                    DeliveryType.OFF_CUTTER,
+                    DeliveryType.SLOWER_BALL
                 ).random(rng)
             }
         } else {
@@ -348,9 +366,10 @@ object CricketMatchEngine {
             prepared.selectedShotAngleDeg
         } else {
             when (shotType) {
-                ShotType.PULL_HOOK -> if (rng.nextBoolean()) -72f else 82f
+                ShotType.PULL_HOOK -> -72f + (rng.nextFloat() * 18f - 9f)
+                ShotType.CUT -> 92f + (rng.nextFloat() * 26f - 13f)
                 ShotType.SWEEP_SLOG -> -65f + (rng.nextFloat() * 20f - 10f)
-                ShotType.DEFEND -> 10f
+                ShotType.DEFEND, ShotType.LEAVE -> 10f
                 else -> (rng.nextFloat() * 140f - 70f)
             }
         }
@@ -383,6 +402,7 @@ object CricketMatchEngine {
             isFreeHit = prepared.isFreeHit,
             isLeftHandedBatsman = strikerStat.player.isLeftHanded,
             preComputedPreImpact = pre,
+            overrideFielders = prepared.customFielders,
             rng = rng
         )
 
@@ -419,15 +439,15 @@ object CricketMatchEngine {
     private fun chooseAiShotType(state: LiveMatchState, pitchZ: Float, rng: Random): ShotType {
         if (state.format == MatchFormat.TEST) {
             return when {
-                pitchZ > 8.5f -> if (rng.nextFloat() < 0.55f) ShotType.PULL_HOOK else ShotType.DEFEND
-                else -> listOf(ShotType.DEFEND, ShotType.DEFEND, ShotType.GROUND_DRIVE, ShotType.GROUND_DRIVE).random(rng)
+                pitchZ > 8.5f -> listOf(ShotType.PULL_HOOK, ShotType.CUT, ShotType.LEAVE, ShotType.DEFEND).random(rng)
+                else -> listOf(ShotType.DEFEND, ShotType.DEFEND, ShotType.LEAVE, ShotType.GROUND_DRIVE, ShotType.CUT).random(rng)
             }
         }
         val aggressiveNeeded = state.targetScore > 0 && state.requiredRunRate > 8.5f
         return when {
-            pitchZ >= PitchZone.SHORT.targetZ - 0.6f -> if (rng.nextFloat() < 0.7f) ShotType.PULL_HOOK else ShotType.LOFTED_HIT
-            aggressiveNeeded -> listOf(ShotType.LOFTED_HIT, ShotType.LOFTED_HIT, ShotType.GROUND_DRIVE, ShotType.SWEEP_SLOG).random(rng)
-            else -> listOf(ShotType.GROUND_DRIVE, ShotType.GROUND_DRIVE, ShotType.LOFTED_HIT, ShotType.PULL_HOOK).random(rng)
+            pitchZ >= PitchZone.SHORT.targetZ - 0.6f -> listOf(ShotType.PULL_HOOK, ShotType.CUT, ShotType.LOFTED_HIT).random(rng)
+            aggressiveNeeded -> listOf(ShotType.LOFTED_HIT, ShotType.LOFTED_HIT, ShotType.GROUND_DRIVE, ShotType.SWEEP_SLOG, ShotType.CUT).random(rng)
+            else -> listOf(ShotType.GROUND_DRIVE, ShotType.GROUND_DRIVE, ShotType.CUT, ShotType.LOFTED_HIT, ShotType.PULL_HOOK).random(rng)
         }
     }
 

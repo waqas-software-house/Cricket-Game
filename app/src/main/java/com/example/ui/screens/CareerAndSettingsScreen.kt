@@ -146,10 +146,14 @@ fun CareerAndSettingsScreen(viewModel: ApexCricketViewModel) {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        SettingToggleRow("Stadium Sound Effects", settings.soundEnabled) { viewModel.setSoundEnabled(it) }
                         SettingToggleRow("Bat & Stump Haptics", settings.hapticsEnabled) { viewModel.setHapticsEnabled(it) }
                         SettingToggleRow("Live Broadcast Commentary", settings.commentaryEnabled) { viewModel.setCommentaryEnabled(it) }
                     }
+                }
+
+                // Sound, Volume Mixers & Custom Audio Imports
+                item {
+                    CustomSoundSettingsSection(viewModel = viewModel, settings = settings)
                 }
 
                 // Highlights Vault

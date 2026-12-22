@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -8,6 +9,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ApexCricketDatabase
+import com.example.data.local.AudioImportResult
+import com.example.data.local.CustomAudioImporter
 import com.example.data.local.GamePreferencesRepository
 import com.example.data.local.GameSettings
 import com.example.data.local.LocalCareerEntity
@@ -34,9 +37,16 @@ import com.example.data.remote.MultiplayerRepository
 import com.example.engine.CricketAudioEngine
 import com.example.engine.CricketCommentaryEngine
 import com.example.engine.CricketMatchEngine
+import com.example.engine.CricketPhysicsEngine
+import com.example.engine.DeliveryAudioEvent
+import com.example.engine.DeliveryAudioSync
+import com.example.engine.DeliveryAudioTimeline
 import com.example.engine.DismissalType
 import com.example.engine.LiveMatchState
 import com.example.engine.MatchPhase
+import com.example.engine.ScheduledAudioCue
+import com.example.engine.SoundCue
+import com.example.engine.SoundSourceKind
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -198,6 +208,11 @@ class ApexCricketViewModel(
 
     private var animationLoopJob: Job? = null
     private var pendingMultiplayerSpeedBonus: Float = 1.0f
+    private val playoutAudioSync = DeliveryAudioSync()
+    private val replayAudioSync = DeliveryAudioSync()
+    private var activePlayoutCues: List<ScheduledAudioCue> = emptyList()
+    private var activeReplayCues: List<ScheduledAudioCue> = emptyList()
+    private var lastFootstepLegPhase: Float = 0f
 
     init {
         viewModelScope.launch {
@@ -206,6 +221,16 @@ class ApexCricketViewModel(
         viewModelScope.launch {
             settings.collect { s ->
                 audioEngine.enabled = s.soundEnabled
+                audioEngine.effectsVolume = s.effectsVolume
+                audioEngine.crowdVolume = s.crowdVolume
+                val resolvedPaths = buildMap {
+                    for ((cueName, path) in s.customSoundPaths) {
+                        SoundCue.entries.firstOrNull { it.name == cueName }?.let { cue ->
+                            put(cue, path)
+                        }
+                    }
+                }
+                audioEngine.setCustomSoundPaths(resolvedPaths)
             }
         }
         startAmbientLoop()
@@ -215,6 +240,7 @@ class ApexCricketViewModel(
         animationLoopJob?.cancel()
         animationLoopJob = viewModelScope.launch {
             var lastSpeedSweepDir = 1f
+            var lastBounceAudioFired = false
             while (true) {
                 val fps = settings.value.targetFps.coerceIn(30, 60)
                 val dt = 1f / fps
@@ -246,6 +272,7 @@ class ApexCricketViewModel(
                                 speedVarianceFactor = speedFactor,
                                 userBowlingBonus = bowlBonus
                             )
+                            lastBounceAudioFired = false
                             _matchState.value = prepared.copy(
                                 phase = MatchPhase.TIMING_WINDOW,
                                 animTimeSec = 0f,
@@ -261,6 +288,14 @@ class ApexCricketViewModel(
                         val duration = (simHitSec * 1.45f * diffScale).coerceIn(0.55f, 1.25f)
                         val nextT = cur.animTimeSec + dt
                         val prog = (nextT / duration)
+                        val pre = cur.activePreImpact
+                        if (!lastBounceAudioFired && pre != null && pre.bounceCountBeforeCrease > 0) {
+                            val bounceFrac = ((19.4f - pre.pitchPoint.z) / (19.4f - 1.22f)).coerceIn(0.32f, 0.90f)
+                            if (prog >= bounceFrac) {
+                                lastBounceAudioFired = true
+                                audioEngine.playPitchBounce(pre.deliveryType.isSpinner)
+                            }
+                        }
                         if (!cur.userBattingNow && prog >= 0.84f) {
                             triggerDeliveryResolution(
                                 cur,
@@ -285,12 +320,25 @@ class ApexCricketViewModel(
                             var nextLegProg = cur.runLegProgress
                             var nextRunOut = cur.isRunOutOnLivePlay
 
+                            // Dispatch exact action-moment foley & crowd cues synced to ball/fielder timeline
+                            for (evt in playoutAudioSync.collectDue(activePlayoutCues, nextT)) {
+                                audioEngine.dispatchDeliveryEvent(evt)
+                            }
+
                             // Advance batter sprint leg if running between wickets
                             if (nextRunning && !nextRunOut && nextT >= sim.ballHitTimeSec) {
                                 nextLegProg += dt / 2.15f
+                                // Play turf footsteps at stride beats (0.22, 0.52, 0.80) across the pitch
+                                if ((lastFootstepLegPhase < 0.22f && nextLegProg >= 0.22f) ||
+                                    (lastFootstepLegPhase < 0.52f && nextLegProg >= 0.52f) ||
+                                    (lastFootstepLegPhase < 0.80f && nextLegProg >= 0.80f)
+                                ) {
+                                    audioEngine.playRunFootstep()
+                                }
+                                lastFootstepLegPhase = nextLegProg
                                 if (nextLegProg >= 1.0f) {
                                     nextCompletedRuns += 1
-                                    audioEngine.playUiClick()
+                                    lastFootstepLegPhase = 0f
                                     if (nextWantAnother && nextCompletedRuns < 3) {
                                         nextLegProg = 0f
                                         nextWantAnother = false
@@ -299,6 +347,8 @@ class ApexCricketViewModel(
                                         nextRunning = false
                                     }
                                 }
+                            } else if (!nextRunning) {
+                                lastFootstepLegPhase = 0f
                             }
 
                             // Check throw arrival at stumps -> Run Out if batter stranded mid-pitch!
@@ -307,6 +357,7 @@ class ApexCricketViewModel(
                                     nextRunOut = true
                                     nextRunning = false
                                     audioEngine.playStumpCrash()
+                                    audioEngine.playWicketCelebration()
                                     vibrateImpact(95L)
                                 }
                             }
@@ -337,12 +388,32 @@ class ApexCricketViewModel(
                     MatchPhase.REPLAY_PLAYBACK -> {
                         val sim = cur.activeSimulation
                         if (sim == null) {
-                            _matchState.value = cur.copy(phase = MatchPhase.PRE_DELIVERY)
+                            _matchState.value = cur.copy(
+                                phase = cur.replayReturnPhase ?: MatchPhase.PRE_DELIVERY,
+                                isAutoReplay = false,
+                                replayReturnPhase = null
+                            )
                         } else {
                             val nextT = cur.animTimeSec + dt * cur.replaySpeedMultiplier
-                            val maxT = (sim.postImpactFrames.lastOrNull()?.timeSec ?: sim.ballHitTimeSec) + 0.45f
+                            for (evt in replayAudioSync.collectDue(activeReplayCues, nextT)) {
+                                audioEngine.dispatchDeliveryEvent(evt)
+                            }
+                            val maxT = (sim.postImpactFrames.lastOrNull()?.timeSec ?: sim.ballHitTimeSec) + 0.55f
                             _matchState.value = if (nextT >= maxT) {
-                                cur.copy(animTimeSec = 0f)
+                                if (cur.isAutoReplay) {
+                                    cur.copy(
+                                        phase = cur.replayReturnPhase ?: MatchPhase.PRE_DELIVERY,
+                                        isAutoReplay = false,
+                                        replayReturnPhase = null
+                                    )
+                                } else {
+                                    val loopStart = (sim.ballHitTimeSec - 0.35f).coerceAtLeast(0f)
+                                    replayAudioSync.seedAlreadyPassed(activeReplayCues, loopStart)
+                                    cur.copy(
+                                        animTimeSec = loopStart,
+                                        replayCameraIndex = (cur.replayCameraIndex + 1) % 3
+                                    )
+                                }
                             } else {
                                 cur.copy(animTimeSec = nextT)
                             }
@@ -356,6 +427,7 @@ class ApexCricketViewModel(
 
     fun navigateTo(screen: AppScreen) {
         audioEngine.playUiClick()
+        audioEngine.setAmbientCrowdActive(screen == AppScreen.GAMEPLAY)
         _currentScreen.value = screen
     }
 
@@ -403,6 +475,7 @@ class ApexCricketViewModel(
         )
         _matchState.value = state
         _drsVerdictBanner.value = null
+        audioEngine.setAmbientCrowdActive(true)
         _currentScreen.value = AppScreen.GAMEPLAY
     }
 
@@ -440,7 +513,25 @@ class ApexCricketViewModel(
 
     fun selectFieldPreset(preset: FieldPreset) {
         val cur = _matchState.value ?: return
-        _matchState.value = cur.copy(fieldPreset = preset)
+        _matchState.value = cur.copy(fieldPreset = preset, customFielders = null)
+    }
+
+    fun moveCustomFielder(index: Int, worldX: Float, worldZ: Float) {
+        val cur = _matchState.value ?: return
+        val base = cur.customFielders ?: CricketPhysicsEngine.fieldersForPreset(cur.fieldPreset)
+        if (index !in base.indices) return
+        val clamped = CricketPhysicsEngine.clampFielderPosition(
+            worldX, worldZ, cur.venue.boundaryRadiusMeters
+        )
+        val updated = base.mapIndexed { idx, f ->
+            if (idx == index) f.copy(basePos = clamped, interceptPos = clamped) else f
+        }
+        _matchState.value = cur.copy(customFielders = updated)
+    }
+
+    fun resetCustomField() {
+        val cur = _matchState.value ?: return
+        _matchState.value = cur.copy(customFielders = null)
     }
 
     fun cycleCameraAngle() {
@@ -513,12 +604,40 @@ class ApexCricketViewModel(
         )
         val sim = resolved.activeSimulation
         if (sim != null) {
-            if (sim.contactQuality != com.example.engine.ContactQuality.MISSED) {
-                audioEngine.playBatHit(sim.contactQuality == com.example.engine.ContactQuality.SWEET_SPOT)
-                vibrateImpact(if (sim.isSix || sim.isFour) 55L else 28L)
-            } else if (sim.stumpsHit) {
-                audioEngine.playStumpCrash()
-                vibrateImpact(90L)
+            activePlayoutCues = DeliveryAudioTimeline.buildForSimulation(sim)
+            playoutAudioSync.reset()
+            // Pitch bounce already played during pre-impact flight
+            playoutAudioSync.markFired(DeliveryAudioEvent.PITCH_BOUNCE)
+            lastFootstepLegPhase = 0f
+
+            // Fire immediate tactile contact sound right on swing & mark it fired in timeline
+            when (sim.contactQuality) {
+                com.example.engine.ContactQuality.SWEET_SPOT -> {
+                    audioEngine.playBatHit(sweetSpot = true)
+                    playoutAudioSync.markFired(DeliveryAudioEvent.BAT_SWEET_SPOT)
+                    vibrateImpact(if (sim.isSix || sim.isFour) 55L else 28L)
+                }
+                com.example.engine.ContactQuality.GOOD -> {
+                    audioEngine.playBatHit(sweetSpot = false)
+                    playoutAudioSync.markFired(DeliveryAudioEvent.BAT_MISHIT)
+                    vibrateImpact(if (sim.isSix || sim.isFour) 45L else 22L)
+                }
+                com.example.engine.ContactQuality.THICK_EDGE,
+                com.example.engine.ContactQuality.OUTSIDE_EDGE -> {
+                    audioEngine.playBatEdge()
+                    playoutAudioSync.markFired(DeliveryAudioEvent.BAT_EDGE)
+                    vibrateImpact(18L)
+                }
+                com.example.engine.ContactQuality.MISSED -> {
+                    if (sim.stumpsHit) {
+                        audioEngine.playStumpCrash()
+                        playoutAudioSync.markFired(DeliveryAudioEvent.STUMP_CRASH)
+                        vibrateImpact(90L)
+                    } else if (sim.dismissalType != DismissalType.LBW && sim.dismissalType != DismissalType.STUMPED) {
+                        audioEngine.playCrowdOoh()
+                        playoutAudioSync.markFired(DeliveryAudioEvent.NEAR_MISS_OOH)
+                    }
+                }
             }
         }
         _matchState.value = resolved
@@ -581,8 +700,14 @@ class ApexCricketViewModel(
         drsOverturned: Boolean
     ) {
         val wasRunOut = cur.isRunOutOnLivePlay
-        if (sim.isSix || sim.isFour || wasRunOut || (sim.dismissalType != DismissalType.NONE && !drsOverturned)) {
-            audioEngine.playCrowdRoar(if (sim.isSix) 750 else 520)
+        // Ensure any remaining crowd cues fire if playout ended before their timestamp (e.g., short flight)
+        for (evt in playoutAudioSync.collectDue(activePlayoutCues, Float.MAX_VALUE)) {
+            if (evt == DeliveryAudioEvent.FOUR_APPLAUSE ||
+                evt == DeliveryAudioEvent.SIX_ROAR ||
+                (evt == DeliveryAudioEvent.WICKET_CELEBRATION && !drsOverturned)
+            ) {
+                audioEngine.dispatchDeliveryEvent(evt)
+            }
         }
         val runningRuns = if (cur.userBattingNow) cur.completedRunsThisBall else sim.possibleRunningRuns
         val next = CricketMatchEngine.applySimulationResult(
@@ -620,15 +745,44 @@ class ApexCricketViewModel(
         if (next.phase == MatchPhase.MATCH_OVER) {
             onMatchCompleted(next)
         }
+
+        // Launch brief auto slow-mo highlight replay on fours, sixes, and wickets
+        val isBigMoment = sim.isSix || sim.isFour || wasRunOut || (sim.dismissalType != DismissalType.NONE && !drsOverturned)
+        if (isBigMoment && next.phase != MatchPhase.MATCH_OVER) {
+            val startT = if (wasRunOut) {
+                (sim.throwArrivalTimeSec - 0.45f).coerceAtLeast(0f)
+            } else {
+                (sim.ballHitTimeSec - 0.35f).coerceAtLeast(0f)
+            }
+            activeReplayCues = DeliveryAudioTimeline.buildForSimulation(
+                if (wasRunOut) sim.copy(dismissalType = DismissalType.RUN_OUT) else sim
+            )
+            replayAudioSync.seedAlreadyPassed(activeReplayCues, startT)
+            _matchState.value = next.copy(
+                phase = MatchPhase.REPLAY_PLAYBACK,
+                animTimeSec = startT,
+                replaySpeedMultiplier = 0.45f,
+                replayCameraIndex = if (sim.stumpsHit || wasRunOut) 0 else if (sim.isSix) 2 else 1,
+                isAutoReplay = true,
+                replayReturnPhase = next.phase
+            )
+        }
     }
 
     fun startInstantReplay(speedMultiplier: Float = 0.5f) {
         val cur = _matchState.value ?: return
-        if (cur.activeSimulation == null) return
+        val sim = cur.activeSimulation ?: return
+        activeReplayCues = DeliveryAudioTimeline.buildForSimulation(
+            if (cur.isRunOutOnLivePlay) sim.copy(dismissalType = DismissalType.RUN_OUT) else sim
+        )
+        replayAudioSync.reset()
         _matchState.value = cur.copy(
             phase = MatchPhase.REPLAY_PLAYBACK,
             animTimeSec = 0f,
-            replaySpeedMultiplier = speedMultiplier
+            replaySpeedMultiplier = speedMultiplier,
+            replayCameraIndex = 0,
+            isAutoReplay = false,
+            replayReturnPhase = if (cur.phase == MatchPhase.REPLAY_PLAYBACK) cur.replayReturnPhase else cur.phase
         )
     }
 
@@ -637,9 +791,18 @@ class ApexCricketViewModel(
         _matchState.value = cur.copy(replaySpeedMultiplier = speed)
     }
 
+    fun cycleReplayCamera() {
+        val cur = _matchState.value ?: return
+        _matchState.value = cur.copy(replayCameraIndex = (cur.replayCameraIndex + 1) % 3)
+    }
+
     fun exitReplay() {
         val cur = _matchState.value ?: return
-        _matchState.value = cur.copy(phase = MatchPhase.PRE_DELIVERY)
+        _matchState.value = cur.copy(
+            phase = cur.replayReturnPhase ?: MatchPhase.PRE_DELIVERY,
+            isAutoReplay = false,
+            replayReturnPhase = null
+        )
     }
 
     fun proceedToNextInnings() {
@@ -923,7 +1086,14 @@ class ApexCricketViewModel(
                 sim = sim,
                 weather = WeatherCondition.NIGHT_LIGHTS
             )
-            multiplayerRepo.submitDeliveryOutcome(room, runs, isWicket, isExtra, summary)
+            multiplayerRepo.submitDeliveryOutcome(
+                room = room,
+                runsScored = runs,
+                isWicket = isWicket,
+                isExtra = isExtra,
+                summary = summary,
+                isWideOrNoBall = sim.isWide || sim.isNoBall
+            )
         }
     }
 
@@ -941,6 +1111,58 @@ class ApexCricketViewModel(
     fun setHapticsEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setHapticsEnabled(enabled) }
     fun setCommentaryEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setCommentaryEnabled(enabled) }
     fun setDefaultCamera(cam: CameraAngle) = viewModelScope.launch { prefsRepo.setDefaultCamera(cam) }
+    fun setEffectsVolume(volume: Float) {
+        audioEngine.effectsVolume = volume
+        viewModelScope.launch { prefsRepo.setEffectsVolume(volume) }
+    }
+    fun setCrowdVolume(volume: Float) {
+        audioEngine.crowdVolume = volume
+        viewModelScope.launch { prefsRepo.setCrowdVolume(volume) }
+    }
+
+    fun getSoundSourceKind(cue: SoundCue): SoundSourceKind = audioEngine.getSoundSourceKind(cue)
+
+    fun previewSound(cue: SoundCue) {
+        if (!settings.value.soundEnabled) {
+            _statusMessage.value = "Turn on Stadium Sound Effects to preview audio."
+            return
+        }
+        audioEngine.playCue(cue)
+    }
+
+    fun importCustomSound(context: Context, cue: SoundCue, uri: Uri) {
+        val appCtx = context.applicationContext
+        val previousPath = settings.value.customSoundPaths[cue.name]
+        viewModelScope.launch {
+            when (val res = CustomAudioImporter.importFromUri(appCtx, cue, uri, previousPath)) {
+                is AudioImportResult.Success -> {
+                    prefsRepo.setCustomSoundPath(cue.name, res.savedPath)
+                    _statusMessage.value = "Imported '${res.displayName}' for ${cue.displayLabel}."
+                }
+                is AudioImportResult.Failure -> {
+                    _statusMessage.value = res.reason
+                }
+            }
+        }
+    }
+
+    fun resetCustomSound(cue: SoundCue) {
+        val existingPath = settings.value.customSoundPaths[cue.name]
+        viewModelScope.launch {
+            CustomAudioImporter.deleteFileSafely(existingPath)
+            prefsRepo.setCustomSoundPath(cue.name, null)
+            _statusMessage.value = "Reset ${cue.displayLabel} to default."
+        }
+    }
+
+    fun resetAllCustomSounds(context: Context) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            CustomAudioImporter.deleteAllCustomFiles(appCtx)
+            prefsRepo.clearAllCustomSounds()
+            _statusMessage.value = "All custom sounds cleared."
+        }
+    }
 
     fun availableTeams(): List<CricketTeam> {
         val custom = (customTeamsState.value as? CloudUiState.Success)?.data ?: emptyList()
@@ -959,10 +1181,15 @@ class ApexCricketViewModel(
         } catch (_: Throwable) {}
     }
 
+    fun onAppLifecyclePaused(paused: Boolean) {
+        audioEngine.setLifecyclePaused(paused)
+    }
+
     override fun onCleared() {
         super.onCleared()
         animationLoopJob?.cancel()
         roomObserverJob?.cancel()
+        audioEngine.release()
     }
 
     companion object {

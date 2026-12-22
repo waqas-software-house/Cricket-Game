@@ -23,42 +23,56 @@ object GlProceduralTextures {
             shader = RadialGradient(
                 size / 2f, size / 2f, size / 2f,
                 intArrayOf(
-                    Color.rgb(38, 152, 68),
-                    Color.rgb(28, 124, 54),
-                    Color.rgb(18, 92, 40)
+                    Color.rgb(54, 148, 62),
+                    Color.rgb(34, 118, 48),
+                    Color.rgb(18, 82, 34)
                 ),
-                floatArrayOf(0f, 0.65f, 1f),
+                floatArrayOf(0f, 0.62f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), basePaint)
 
-        // Concentric mowed circular rings + subtle horizontal stadium mowing bands
+        // Broadcast radial mowing rings + higher-contrast alternating turf bands
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 22f
-            color = Color.argb(18, 175, 255, 190)
+            strokeWidth = 28f
+            color = Color.argb(34, 198, 245, 142)
         }
         for (rStep in 1..10) {
             c.drawCircle(size / 2f, size / 2f, size * (0.045f * rStep), ringPaint)
         }
 
         val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(16, 175, 255, 190)
+            color = Color.argb(32, 206, 248, 152)
         }
-        for (i in 0 until 24 step 2) {
-            val top = i * (size / 24f)
-            c.drawRect(0f, top, size.toFloat(), top + (size / 24f), stripePaint)
+        val darkStripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(28, 6, 42, 16)
+        }
+        val bandH = size / 24f
+        for (i in 0 until 24) {
+            val top = i * bandH
+            c.drawRect(0f, top, size.toFloat(), top + bandH, if (i % 2 == 0) stripePaint else darkStripePaint)
         }
 
-        // Crisp organic blade micro-texture
+        // Subtle warm turf-square apron around the 22-yard pitch for realistic broadcast contrast
+        val squarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(46, 178, 198, 112)
+        }
+        c.drawRoundRect(size * 0.44f, size * 0.42f, size * 0.56f, size * 0.58f, 18f, 18f, squarePaint)
+
+        // Dense organic blade & soil micro-texture (breaks up flatness up close)
         val rng = Random(101)
         val speckPaint = Paint()
-        for (i in 0 until 12000) {
-            speckPaint.color = if (i % 2 == 0) Color.argb(24, 190, 255, 200) else Color.argb(24, 8, 45, 20)
+        for (i in 0 until 18000) {
+            speckPaint.color = when (i % 3) {
+                0 -> Color.argb(30, 210, 250, 160)
+                1 -> Color.argb(28, 8, 42, 16)
+                else -> Color.argb(18, 128, 176, 84)
+            }
             val x = rng.nextFloat() * size
             val y = rng.nextFloat() * size
-            c.drawRect(x, y, x + 2.5f, y + 3.5f, speckPaint)
+            c.drawRect(x, y, x + 2.4f, y + 3.8f, speckPaint)
         }
 
         // 30-yard dashed inner fielding restriction oval
@@ -133,13 +147,26 @@ object GlProceduralTextures {
             c.drawLine(cx, cy, cx + (rng.nextFloat() - 0.5f) * 28f, cy + (rng.nextFloat() - 0.5f) * 34f, crackPaint)
         }
 
-        // Bowler follow-through rough & batting guard footmarks
-        val wearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(85, 112, 90, 56)
+        // Soft turf-fringe border blending pitch strip naturally into square
+        val fringePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(92, 54, 128, 52)
         }
+        c.drawRect(0f, 0f, w * 0.045f, h.toFloat(), fringePaint)
+        c.drawRect(w * 0.955f, 0f, w.toFloat(), h.toFloat(), fringePaint)
+
+        // Bowler follow-through rough & batting guard footmarks (layered for depth)
+        val wearOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(60, 126, 102, 62)
+        }
+        val wearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 96, 76, 46)
+        }
+        c.drawOval(w * 0.21f, h * 0.045f, w * 0.47f, h * 0.185f, wearOuter)
         c.drawOval(w * 0.24f, h * 0.06f, w * 0.44f, h * 0.17f, wearPaint)
+        c.drawOval(w * 0.53f, h * 0.815f, w * 0.79f, h * 0.955f, wearOuter)
         c.drawOval(w * 0.56f, h * 0.83f, w * 0.76f, h * 0.94f, wearPaint)
-        c.drawOval(w * 0.36f, h * 0.70f, w * 0.64f, h * 0.80f, wearPaint)
+        c.drawOval(w * 0.34f, h * 0.69f, w * 0.66f, h * 0.81f, wearOuter)
+        c.drawOval(w * 0.38f, h * 0.71f, w * 0.62f, h * 0.79f, wearPaint)
 
         // Broadcast pitch sponsor decal (subtle center-pitch watermark)
         val decalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -215,39 +242,56 @@ object GlProceduralTextures {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 
-        c.drawColor(Color.rgb(34, 42, 56))
-        val concreteStep = Paint().apply { color = Color.rgb(52, 62, 78) }
-        val aislePaint = Paint().apply { color = Color.rgb(90, 102, 120) }
+        c.drawColor(Color.rgb(24, 31, 44))
+        val concreteStep = Paint().apply { color = Color.rgb(46, 56, 72) }
+        val shadowStrip = Paint().apply { color = Color.argb(115, 6, 10, 18) }
+        val aislePaint = Paint().apply { color = Color.rgb(98, 110, 128) }
         val seatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val headPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val rng = Random(303)
 
         val rows = 14
         val rowH = h.toFloat() / rows
+        val colW = w / 64f
         for (r in 0 until rows) {
             val yTop = r * rowH
-            c.drawRect(0f, yTop, w.toFloat(), yTop + rowH * 0.42f, concreteStep)
+            // Stepped concrete riser + deep contact shadow beneath each row
+            c.drawRect(0f, yTop, w.toFloat(), yTop + rowH * 0.34f, concreteStep)
+            c.drawRect(0f, yTop + rowH * 0.34f, w.toFloat(), yTop + rowH * 0.50f, shadowStrip)
             for (col in 0 until 64) {
                 if (col % 16 == 0) continue // Staircase aisle
-                val x = col * (w / 64f)
-                val occupied = rng.nextFloat() < 0.82f
-                seatPaint.color = if (occupied) {
-                    when (rng.nextInt(5)) {
-                        0 -> Color.rgb(248, 250, 252)
-                        1 -> Color.rgb(56, 189, 248)
-                        2 -> Color.rgb(250, 204, 21)
-                        3 -> Color.rgb(239, 68, 68)
-                        else -> Color.rgb(34, 197, 94)
+                val x = col * colW
+                val occupied = rng.nextFloat() < 0.88f
+                if (occupied) {
+                    val jitter = rng.nextInt(-18, 18)
+                    seatPaint.color = when (rng.nextInt(6)) {
+                        0 -> Color.rgb((236 + jitter).coerceIn(0, 255), (240 + jitter).coerceIn(0, 255), 248)
+                        1 -> Color.rgb(42, (168 + jitter).coerceIn(0, 255), (235 + jitter).coerceIn(0, 255))
+                        2 -> Color.rgb((242 + jitter).coerceIn(0, 255), (192 + jitter).coerceIn(0, 255), 32)
+                        3 -> Color.rgb((222 + jitter).coerceIn(0, 255), 58, 66)
+                        4 -> Color.rgb(28, (176 + jitter).coerceIn(0, 255), 88)
+                        else -> Color.rgb(96, 118, 162)
                     }
+                    // Rounded shoulders + distinct head silhouette per fan
+                    c.drawRoundRect(x + 0.8f, yTop + rowH * 0.52f, x + colW - 0.8f, yTop + rowH * 0.96f, 2f, 2f, seatPaint)
+                    headPaint.color = when (rng.nextInt(3)) {
+                        0 -> Color.rgb(198, 152, 118)
+                        1 -> Color.rgb(142, 102, 74)
+                        else -> Color.rgb(228, 188, 154)
+                    }
+                    c.drawCircle(x + colW * 0.5f, yTop + rowH * 0.44f, colW * 0.28f, headPaint)
                 } else {
-                    Color.rgb(71, 85, 105)
+                    seatPaint.color = Color.rgb(54, 68, 88)
+                    c.drawRect(x + 1f, yTop + rowH * 0.58f, x + colW - 1.5f, yTop + rowH * 0.92f, seatPaint)
                 }
-                c.drawRect(x + 1f, yTop + rowH * 0.45f, x + (w / 64f) - 1.5f, yTop + rowH * 0.92f, seatPaint)
             }
         }
-        // Concrete stairways
+        // Bright concrete stairways + handrails
+        val railPaint = Paint().apply { color = Color.argb(170, 226, 232, 240); strokeWidth = 2f }
         for (aisle in 0 until 4) {
             val ax = aisle * (w / 4f)
-            c.drawRect(ax, 0f, ax + 10f, h.toFloat(), aislePaint)
+            c.drawRect(ax, 0f, ax + 11f, h.toFloat(), aislePaint)
+            c.drawLine(ax + 5.5f, 0f, ax + 5.5f, h.toFloat(), railPaint)
         }
         return uploadBitmap(bmp, wrapRepeat = true)
     }

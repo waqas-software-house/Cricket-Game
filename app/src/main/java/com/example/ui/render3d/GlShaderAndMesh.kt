@@ -9,10 +9,32 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+class ShaderHandles(programId: Int) {
+    val uMVPMatrix = GLES20.glGetUniformLocation(programId, "uMVPMatrix")
+    val uModelMatrix = GLES20.glGetUniformLocation(programId, "uModelMatrix")
+    val uColor = GLES20.glGetUniformLocation(programId, "uColor")
+    val uLightDir = GLES20.glGetUniformLocation(programId, "uLightDir")
+    val uLightColor = GLES20.glGetUniformLocation(programId, "uLightColor")
+    val uViewPos = GLES20.glGetUniformLocation(programId, "uViewPos")
+    val uFogColor = GLES20.glGetUniformLocation(programId, "uFogColor")
+    val uSkyZenith = GLES20.glGetUniformLocation(programId, "uSkyZenith")
+    val uSkyHorizon = GLES20.glGetUniformLocation(programId, "uSkyHorizon")
+    val uFogDensity = GLES20.glGetUniformLocation(programId, "uFogDensity")
+    val uRoughness = GLES20.glGetUniformLocation(programId, "uRoughness")
+    val uMetallic = GLES20.glGetUniformLocation(programId, "uMetallic")
+    val uSpecIntensity = GLES20.glGetUniformLocation(programId, "uSpecIntensity")
+    val uUseTexture = GLES20.glGetUniformLocation(programId, "uUseTexture")
+    val uMode = GLES20.glGetUniformLocation(programId, "uMode")
+    val uTexture = GLES20.glGetUniformLocation(programId, "uTexture")
+
+    val aPosition = GLES20.glGetAttribLocation(programId, "aPosition")
+    val aNormal = GLES20.glGetAttribLocation(programId, "aNormal")
+    val aTexCoord = GLES20.glGetAttribLocation(programId, "aTexCoord")
+}
+
 class GlShaderProgram(vertexCode: String, fragmentCode: String) {
     val programId: Int
-    private val attrCache = HashMap<String, Int>(8)
-    private val uniCache = HashMap<String, Int>(16)
+    val handles: ShaderHandles
 
     init {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexCode)
@@ -24,6 +46,7 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
         }
         GLES20.glDeleteShader(vs)
         GLES20.glDeleteShader(fs)
+        handles = ShaderHandles(programId)
     }
 
     private fun compileShader(type: Int, code: String): Int {
@@ -34,10 +57,9 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
     }
 
     fun use() = GLES20.glUseProgram(programId)
-    fun attr(name: String): Int = attrCache.getOrPut(name) { GLES20.glGetAttribLocation(programId, name) }
-    fun uni(name: String): Int = uniCache.getOrPut(name) { GLES20.glGetUniformLocation(programId, name) }
 
     companion object {
+        // Strictly GLSL ES 1.00 compliant vertex shader
         const val VERTEX_SHADER = """
             uniform mat4 uMVPMatrix;
             uniform mat4 uModelMatrix;
@@ -50,13 +72,18 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
             void main() {
                 vec4 worldPos = uModelMatrix * vec4(aPosition, 1.0);
                 vWorldPos = worldPos.xyz;
-                vNormal = normalize(mat3(uModelMatrix) * aNormal);
+                mat3 normalMat = mat3(
+                    uModelMatrix[0].xyz,
+                    uModelMatrix[1].xyz,
+                    uModelMatrix[2].xyz
+                );
+                vNormal = normalize(normalMat * aNormal);
                 vTexCoord = aTexCoord;
                 gl_Position = uMVPMatrix * vec4(aPosition, 1.0);
             }
         """
 
-        // PBR-inspired Cook-Torrance/GGX + Hemisphere Environment + Fresnel Rim + Atmospheric Sky & Fog
+        // Optimized PBR-inspired shader: fast algebraic Schlick Fresnel/Rim (no redundant pow() calls)
         const val FRAGMENT_SHADER = """
             precision mediump float;
             uniform vec4 uColor;
@@ -80,7 +107,8 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
             void main() {
                 if (uMode == 2) {
                     float h = clamp(normalize(vWorldPos - uViewPos).y * 1.4, 0.0, 1.0);
-                    vec3 skyCol = mix(uSkyHorizon, uSkyZenith, pow(h, 0.65));
+                    float curve = sqrt(h) * 0.72 + h * 0.28;
+                    vec3 skyCol = mix(uSkyHorizon, uSkyZenith, curve);
                     gl_FragColor = vec4(skyCol, 1.0);
                     return;
                 }
@@ -103,24 +131,28 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
                     float NdotH = max(dot(N, H), 0.0);
                     float VdotH = max(dot(V, H), 0.0);
 
-                    // Secondary fill bounce from stadium floodlights / turf
-                    vec3 L2 = normalize(vec3(-L.x, 0.65, -L.z));
-                    float fillDiff = max(dot(N, L2), 0.0) * 0.28;
+                    // Secondary fill bounce from stadium floodlights & subtle turf ground bounce
+                    vec3 L2 = normalize(vec3(-L.x, 0.62, -L.z));
+                    float fillDiff = max(dot(N, L2), 0.0) * 0.30;
+                    float turfBounce = max(-N.y, 0.0) * 0.14;
 
-                    // GGX-style specular lobe & Schlick Fresnel
-                    float alpha = max(uRoughness * uRoughness, 0.04);
-                    float shininess = mix(140.0, 8.0, clamp(uRoughness, 0.0, 1.0));
-                    float specLobe = pow(NdotH, shininess) * ((shininess + 8.0) / 25.13);
+                    // Fast Blinn-GGX specular lobe & algebraic Schlick Fresnel (eliminates 2 pow() per pixel)
+                    float shininess = mix(128.0, 8.0, clamp(uRoughness, 0.0, 1.0));
+                    float specLobe = pow(NdotH, shininess) * ((shininess + 8.0) * 0.0397887);
+                    float oneMinusVH = 1.0 - VdotH;
+                    float vh2 = oneMinusVH * oneMinusVH;
+                    float fresnelFactor = vh2 * vh2 * oneMinusVH;
                     vec3 F0 = mix(vec3(0.04), baseColor.rgb, uMetallic);
-                    vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+                    vec3 F = F0 + (1.0 - F0) * fresnelFactor;
                     vec3 spec = F * specLobe * NdotL * uSpecIntensity * uLightColor;
 
-                    // Sky-ground hemisphere irradiance
-                    vec3 skyAmb = mix(vec3(0.18, 0.25, 0.16), uSkyZenith * 0.65 + vec3(0.28), N.y * 0.5 + 0.5);
+                    // Sky-ground hemisphere irradiance + crisp silhouette rim highlight
+                    vec3 skyAmb = mix(vec3(0.14, 0.24, 0.14), uSkyZenith * 0.58 + vec3(0.32), N.y * 0.5 + 0.5);
                     vec3 diffColor = baseColor.rgb * (1.0 - uMetallic * 0.7);
-                    float rim = pow(1.0 - NdotV, 3.5) * 0.20;
+                    float oneMinusNV = 1.0 - NdotV;
+                    float rim = oneMinusNV * oneMinusNV * oneMinusNV * 0.24;
 
-                    litRgb = diffColor * (skyAmb * 0.65 + (NdotL * uLightColor * 0.88) + fillDiff) + spec + uLightColor * rim * (1.0 - uRoughness * 0.5);
+                    litRgb = diffColor * (skyAmb * 0.62 + (NdotL * uLightColor * 0.94) + fillDiff + turfBounce * vec3(0.28, 0.55, 0.26)) + spec + uLightColor * rim * (1.0 - uRoughness * 0.45);
                 }
 
                 float dist = length(uViewPos - vWorldPos);
@@ -132,36 +164,81 @@ class GlShaderProgram(vertexCode: String, fragmentCode: String) {
     }
 }
 
-class GlMesh(vertices: FloatArray, val drawMode: Int = GLES20.GL_TRIANGLES) {
-    val vertexCount: Int = vertices.size / STRIDE_FLOATS
-    private val buffer: FloatBuffer = ByteBuffer
-        .allocateDirect(vertices.size * 4)
-        .order(ByteOrder.nativeOrder())
-        .asFloatBuffer()
-        .apply {
-            put(vertices)
-            position(0)
+class GlMesh(
+    val rawVertices: FloatArray,
+    val drawMode: Int = GLES20.GL_TRIANGLES
+) {
+    val vertexCount: Int = rawVertices.size / STRIDE_FLOATS
+    private var vboId: Int = 0
+    private var cpuBuffer: FloatBuffer? = null
+
+    init {
+        val buf = ByteBuffer
+            .allocateDirect(rawVertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(rawVertices)
+                position(0)
+            }
+        val ids = IntArray(1)
+        GLES20.glGenBuffers(1, ids, 0)
+        if (ids[0] != 0) {
+            vboId = ids[0]
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboId)
+            GLES20.glBufferData(
+                GLES20.GL_ARRAY_BUFFER,
+                rawVertices.size * 4,
+                buf,
+                GLES20.GL_STATIC_DRAW
+            )
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+            // Vertex data now lives on GPU VRAM; drop temporary direct buffer reference
+        } else {
+            cpuBuffer = buf
         }
+    }
 
     fun draw(posHandle: Int, normalHandle: Int, uvHandle: Int) {
-        buffer.position(0)
-        GLES20.glEnableVertexAttribArray(posHandle)
-        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
-
-        buffer.position(3)
-        GLES20.glEnableVertexAttribArray(normalHandle)
-        GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
-
-        buffer.position(6)
-        GLES20.glEnableVertexAttribArray(uvHandle)
-        GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buffer)
-
+        if (vertexCount <= 0) return
+        if (vboId != 0) {
+            if (lastBoundVbo != vboId) {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboId)
+                GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, 0)
+                GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, 12)
+                GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, 24)
+                lastBoundVbo = vboId
+            }
+        } else {
+            val buf = cpuBuffer ?: return
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+            lastBoundVbo = -1
+            buf.position(0)
+            GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, buf)
+            buf.position(3)
+            GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE_BYTES, buf)
+            buf.position(6)
+            GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, buf)
+        }
         GLES20.glDrawArrays(drawMode, 0, vertexCount)
+    }
+
+    fun release() {
+        if (vboId != 0) {
+            if (lastBoundVbo == vboId) lastBoundVbo = -1
+            GLES20.glDeleteBuffers(1, intArrayOf(vboId), 0)
+            vboId = 0
+        }
     }
 
     companion object {
         const val STRIDE_FLOATS = 8 // x,y,z, nx,ny,nz, u,v
         const val STRIDE_BYTES = STRIDE_FLOATS * 4
+        private var lastBoundVbo: Int = -1
+
+        fun resetBindCache() {
+            lastBoundVbo = -1
+        }
     }
 }
 
@@ -499,4 +576,106 @@ object CricketMeshFactory {
         }
         return GlMesh(v.toFloatArray())
     }
+
+    private fun appendTransformedMesh(
+        dst: MutableList<Float>,
+        src: FloatArray,
+        tx: Float, ty: Float, tz: Float,
+        rotYDeg: Float,
+        sx: Float, sy: Float, sz: Float
+    ) {
+        val rad = (rotYDeg * PI / 180.0).toFloat()
+        val cy = cos(rad)
+        val syR = sin(rad)
+        var i = 0
+        while (i < src.size) {
+            val px = src[i] * sx
+            val py = src[i + 1] * sy
+            val pz = src[i + 2] * sz
+            val rx = px * cy + pz * syR + tx
+            val ry = py + ty
+            val rz = -px * syR + pz * cy + tz
+
+            val nx0 = src[i + 3]
+            val ny0 = src[i + 4]
+            val nz0 = src[i + 5]
+            val rnx = nx0 * cy + nz0 * syR
+            val rny = ny0
+            val rnz = -nx0 * syR + nz0 * cy
+
+            dst.add(rx); dst.add(ry); dst.add(rz)
+            dst.add(rnx); dst.add(rny); dst.add(rnz)
+            dst.add(src[i + 6]); dst.add(src[i + 7])
+            i += GlMesh.STRIDE_FLOATS
+        }
+    }
+
+    /**
+     * Bakes 36 triangular boundary cushions around the oval into 3 color-grouped VBO meshes
+     * (cyan, emerald, gold) -> 3 draw calls total instead of 36.
+     */
+    fun createBatchedBoundaryCushions(cushionSrc: GlMesh, boundaryRadiusMeters: Float, cushionCount: Int = 36): Array<GlMesh> {
+        val buckets = Array(3) { mutableListOf<Float>() }
+        val r = boundaryRadiusMeters + 0.6f
+        val segScaleX = (2f * PI.toFloat() * r / cushionCount) * 0.88f
+        for (i in 0 until cushionCount) {
+            val ang = (i.toFloat() / cushionCount) * 2f * PI.toFloat()
+            val bx = r * cos(ang)
+            val bz = 10f + r * sin(ang)
+            val rotY = -(ang * 180f / PI.toFloat()) + 90f
+            appendTransformedMesh(
+                dst = buckets[i % 3],
+                src = cushionSrc.rawVertices,
+                tx = bx, ty = 0.24f, tz = bz,
+                rotYDeg = rotY,
+                sx = segScaleX, sy = 0.48f, sz = 0.48f
+            )
+        }
+        return Array(3) { idx -> GlMesh(buckets[idx].toFloatArray()) }
+    }
+
+    /**
+     * Bakes seated two-part spectators anchored flush onto the stepped lower & upper tiers
+     * into 4 color-grouped shirt VBOs + 4 matching head VBOs -> 8 draw calls total for up to 200 spectators!
+     * Translating each group vertically in onDrawFrame creates a free 3D Mexican wave on boundaries/wickets.
+     */
+    fun createBatchedCrowdMeshes(boxSrc: GlMesh, sphereSrc: GlMesh, crowdCount: Int): Pair<Array<GlMesh>, Array<GlMesh>> {
+        val shirtBuckets = Array(4) { mutableListOf<Float>() }
+        val headBuckets = Array(4) { mutableListOf<Float>() }
+        val count = crowdCount.coerceIn(0, 200)
+        for (i in 0 until count) {
+            val ang = (i.toFloat() / count.coerceAtLeast(1)) * 2f * PI.toFloat()
+            val step = i % 12
+            val (r, stepSurfaceY) = if (step < 6) {
+                val frac = (step + 0.5f) / 6f
+                (76.8f + frac * 20.2f) to (1.55f + frac * 12.45f)
+            } else {
+                val frac = ((step - 6) + 0.5f) / 6f
+                (98.0f + frac * 20.0f) to (15.6f + frac * 13.9f)
+            }
+            val cx = r * cos(ang)
+            val cz = 10f + r * sin(ang)
+            val yaw = -ang * 180f / PI.toFloat()
+            val b = i % 4
+            // Subtle organic spectator posture & build variation (zero extra draw calls)
+            val heightVar = 0.90f + ((i * 37) % 19) * 0.014f
+            val widthVar = 0.92f + ((i * 23) % 11) * 0.018f
+            appendTransformedMesh(
+                dst = shirtBuckets[b],
+                src = boxSrc.rawVertices,
+                tx = cx, ty = stepSurfaceY + 0.28f * heightVar, tz = cz,
+                rotYDeg = yaw,
+                sx = 0.60f * widthVar, sy = 0.56f * heightVar, sz = 0.38f
+            )
+            appendTransformedMesh(
+                dst = headBuckets[b],
+                src = sphereSrc.rawVertices,
+                tx = cx, ty = stepSurfaceY + 0.68f * heightVar, tz = cz,
+                rotYDeg = 0f,
+                sx = 0.29f, sy = 0.32f, sz = 0.29f
+            )
+        }
+        return Array(4) { GlMesh(shirtBuckets[it].toFloatArray()) } to Array(4) { GlMesh(headBuckets[it].toFloatArray()) }
+    }
 }
+

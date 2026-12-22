@@ -199,7 +199,8 @@ class MultiplayerRepository(private val db: FirebaseFirestore) {
         runsScored: Int,
         isWicket: Boolean,
         isExtra: Boolean,
-        summary: String
+        summary: String,
+        isWideOrNoBall: Boolean = isExtra
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -215,7 +216,8 @@ class MultiplayerRepository(private val db: FirebaseFirestore) {
             val maxBalls = room.oversLimit.toInt() * 6
             var nextRuns = room.runs + runsScored.coerceAtLeast(0)
             var nextWickets = room.wickets + if (isWicket) 1L else 0L
-            var nextBalls = room.ballsBowled + if (isExtra) 0L else 1L
+            // Only wides and no-balls are illegal deliveries; byes and leg-byes still count as legal balls
+            var nextBalls = computeNextBallsBowled(room.ballsBowled, isWideOrNoBall)
             var nextInnings = room.innings
             var nextBattingUid = room.battingUid
             var nextFirstScore = room.firstInningsScore
@@ -295,6 +297,17 @@ class MultiplayerRepository(private val db: FirebaseFirestore) {
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        /**
+         * Advances the legal ball count for an innings.
+         * Wides and no-balls do not increment ballsBowled; legal deliveries including byes/leg-byes do.
+         */
+        fun computeNextBallsBowled(currentBalls: Long, isWideOrNoBall: Boolean): Long {
+            val safeCurrent = currentBalls.coerceAtLeast(0L)
+            return safeCurrent + if (isWideOrNoBall) 0L else 1L
         }
     }
 }

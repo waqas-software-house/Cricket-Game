@@ -119,7 +119,7 @@ data class SimulatedDelivery(
 ) {
     val canRunBetweenWickets: Boolean
         get() = !isWide && !isFour && !isSix && dismissalType == DismissalType.NONE &&
-            contactQuality != ContactQuality.MISSED && shotType != ShotType.DEFEND
+            contactQuality != ContactQuality.MISSED && shotType != ShotType.DEFEND && shotType != ShotType.LEAVE
 }
 
 object CricketPhysicsEngine {
@@ -180,6 +180,28 @@ object CricketPhysicsEngine {
                 FielderState(8, "Deep Third", Vec3(46f, 0f, -42f), Vec3(46f, 0f, -42f), 8.4f)
             )
         }
+    }
+
+    /**
+     * Keeps a custom-placed fielder inside the stadium boundary rope and clear of the central pitch strip.
+     */
+    fun clampFielderPosition(x: Float, z: Float, boundaryRadius: Float): Vec3 {
+        val centerZ = 10f
+        var fx = x
+        var fz = z - centerZ
+        val maxR = (boundaryRadius - 2.5f).coerceAtLeast(30f)
+        val dist = hypot(fx, fz)
+        if (dist > maxR && dist > 0.001f) {
+            val scale = maxR / dist
+            fx *= scale
+            fz *= scale
+        }
+        val finalZ = fz + centerZ
+        var finalX = fx
+        if (abs(finalX) < 2.2f && finalZ in -1.5f..21.5f) {
+            finalX = if (finalX >= 0f) 2.2f else -2.2f
+        }
+        return Vec3(finalX, 0f, finalZ)
     }
 
     fun simulatePreImpact(
@@ -316,6 +338,7 @@ object CricketPhysicsEngine {
         isFreeHit: Boolean,
         isLeftHandedBatsman: Boolean = false,
         preComputedPreImpact: PreImpactTrajectory? = null,
+        overrideFielders: List<FielderState>? = null,
         rng: Random = Random.Default
     ): SimulatedDelivery {
         val pre = preComputedPreImpact ?: simulatePreImpact(
@@ -342,7 +365,7 @@ object CricketPhysicsEngine {
         val isNoBall = pre.isNoBall
         val isWide = pre.isWide
 
-        val fielders = fieldersForPreset(fieldPreset)
+        val fielders = overrideFielders?.takeIf { it.isNotEmpty() } ?: fieldersForPreset(fieldPreset)
 
         if (isWide && timingAccuracy01 < 0.75f) {
             val postFrames = mutableListOf<BallKeyframe>()
@@ -388,12 +411,17 @@ object CricketPhysicsEngine {
         val skillFactor = (batsmanSkill - bowlerSkill * 0.45f) / 140f
         val effectiveTiming = (timingAccuracy01 + skillFactor * 0.14f - shotType.riskFactor * 0.10f).coerceIn(0f, 1f)
 
-        val contactQuality = when {
-            effectiveTiming >= 0.78f -> ContactQuality.SWEET_SPOT
-            effectiveTiming >= 0.54f -> ContactQuality.GOOD
-            effectiveTiming >= 0.36f -> ContactQuality.THICK_EDGE
-            effectiveTiming >= 0.22f -> ContactQuality.OUTSIDE_EDGE
-            else -> ContactQuality.MISSED
+        // Deliberately leaving the ball shoulders arms (zero bat contact, still vulnerable to bowled/LBW)
+        val contactQuality = if (shotType == ShotType.LEAVE) {
+            ContactQuality.MISSED
+        } else {
+            when {
+                effectiveTiming >= 0.78f -> ContactQuality.SWEET_SPOT
+                effectiveTiming >= 0.54f -> ContactQuality.GOOD
+                effectiveTiming >= 0.36f -> ContactQuality.THICK_EDGE
+                effectiveTiming >= 0.22f -> ContactQuality.OUTSIDE_EDGE
+                else -> ContactQuality.MISSED
+            }
         }
 
         // Check missed ball -> Bowled, LBW, Stumped, or Byes/Leg-Byes
@@ -501,9 +529,14 @@ object CricketPhysicsEngine {
             ContactQuality.OUTSIDE_EDGE -> 0.48f
             ContactQuality.MISSED -> 0f
         }
-        val effectiveAngle = if (contactQuality == ContactQuality.OUTSIDE_EDGE) {
-            if (isLeftHandedBatsman) -148f else 148f
-        } else shotAngleDeg
+        val effectiveAngle = when {
+            contactQuality == ContactQuality.OUTSIDE_EDGE -> if (isLeftHandedBatsman) -148f else 148f
+            shotType == ShotType.CUT -> {
+                val baseSign = if (isLeftHandedBatsman) -1f else 1f
+                if (abs(shotAngleDeg) < 42f) baseSign * 92f else shotAngleDeg
+            }
+            else -> shotAngleDeg
+        }
         val effectiveRad = (effectiveAngle * PI / 180.0).toFloat()
 
         val exitSpeed = (24.5f + batsmanSkill * 0.145f) * shotType.powerMultiplier * qualityScale
@@ -637,7 +670,7 @@ object CricketPhysicsEngine {
         val maxSafeRuns = when {
             dismissal != DismissalType.NONE -> 0
             isSix || isFour -> 0
-            shotType == ShotType.DEFEND -> 0
+            shotType == ShotType.DEFEND || shotType == ShotType.LEAVE -> 0
             else -> (safeRunningWindowSec / 2.25f).toInt().coerceIn(0, 3)
         }
 
